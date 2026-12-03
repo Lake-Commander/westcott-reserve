@@ -22,7 +22,6 @@ import { useAppTheme } from "../hooks/useAppTheme";
 import { useAppUIConfig } from "../components/AppUIConfigProvider";
 import { UI_ACTION_BY_ID } from "../services/appUiConfig";
 import { getAppSettings } from "../services/appSettingsService";
-import { showLocalNotification } from "../services/pushNotificationService";
 
 const HomeScreen = ({ navigation }) => {
   const dispatch = useDispatch();
@@ -101,9 +100,8 @@ const HomeScreen = ({ navigation }) => {
           balanceSettingsRef.current = { userId: reduxUser.id, value: enabled };
           setShowBalanceOnLaunch(enabled);
           const notificationsEnabled = Boolean(settings.in_app_notifications_enabled);
-          const pushNotificationsEnabled = Boolean(settings.push_notifications_enabled);
           setNotificationCount(notificationsEnabled ? loadedNotificationCount : 0);
-          if (notificationsEnabled || pushNotificationsEnabled) {
+          if (notificationsEnabled || settings.push_notifications_enabled) {
             notificationChannel = supabase
               .channel(`home-notifications-${reduxUser.id}`)
               .on(
@@ -113,11 +111,6 @@ const HomeScreen = ({ navigation }) => {
                   const audience = payload.new?.audience_user_id;
                   if (active && (!audience || audience === reduxUser.id)) {
                     setNotificationCount((count) => count + 1);
-                    if (pushNotificationsEnabled) {
-                      showLocalNotification(payload.new?.title, payload.new?.message).catch((error) => {
-                      console.warn('Unable to show local notification:', error);
-                      });
-                    }
                   }
                 }
               )

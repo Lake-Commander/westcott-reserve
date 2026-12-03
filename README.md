@@ -53,6 +53,7 @@ not a bank, and it does not conduct real financial transactions.
    EXPO_PUBLIC_SUPABASE_KEY=YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY
    # Optional until push notifications are configured:
    EXPO_PUBLIC_EAS_PROJECT_ID=YOUR_EAS_PROJECT_UUID
+   EXPO_PUBLIC_WEB_PUSH_VAPID_PUBLIC_KEY=YOUR_WEB_PUSH_VAPID_PUBLIC_KEY
    ```
 
    Replace the placeholders with the URL and publishable/anon client key from your
@@ -160,9 +161,29 @@ confirmation and password recovery, not as the sign-in second factor.
 
 ### Push notification setup
 
-Push delivery requires an Expo EAS project and Android Firebase Cloud Messaging
-configuration; without them, the APK still builds, but push enrollment reports
-that setup is incomplete.
+Native push delivery requires an Expo EAS project and Android Firebase Cloud
+Messaging configuration. Browser push uses the Web Push API and also requires
+VAPID keys plus the `web_push_subscriptions` migration. Background browser
+notifications require HTTPS. On iPhone and iPad, the site must be added to the
+Home Screen and opened as an installed app (iOS/iPadOS 16.4 or newer).
+
+For browser push, generate a VAPID key pair with `npx web-push generate-vapid-keys`
+and add these GitHub Actions secrets or variables. The deployment workflow
+requires all three values and syncs them to Vercel before building the web app:
+
+- `EXPO_PUBLIC_WEB_PUSH_VAPID_PUBLIC_KEY`: VAPID public key; safe to expose in
+  the browser and may be a repository variable.
+- `WEB_PUSH_VAPID_PRIVATE_KEY`: VAPID private key; repository secret only.
+- `WEB_PUSH_CONTACT_EMAIL`: monitored contact email included with VAPID
+  requests; repository variable or secret.
+
+The public/private keys must come from the same key pair. Apply
+`supabase/migrations/20261203220000_web_push_subscriptions.sql` to the Supabase
+project before enabling browser push. The web app stores each browser
+subscription under the signed-in user; server-side delivery uses
+`SUPABASE_SERVICE_ROLE_KEY` and never exposes the VAPID private key to clients.
+Customers opt in under Notification Settings; admins opt in from the admin
+console's Live Chat section using **Enable browser notifications**.
 
 1. Create/link an EAS project and set `EXPO_PUBLIC_EAS_PROJECT_ID` to its project
    UUID in your local `.env` and as a GitHub Actions repository secret. The
@@ -170,16 +191,21 @@ that setup is incomplete.
 2. Register the Android package `com.westcottreservebank.simulator` in Firebase,
    download its `google-services.json`, and place it at
    `android/app/google-services.json` locally. Keep this file out of Git.
-3. Configure the Firebase FCM v1 service-account credentials for the EAS project
-   and store a base64-encoded copy of `google-services.json` in the GitHub
-   Actions secret `FIREBASE_ANDROID_CONFIG_BASE64` so workflow-built APKs can
-   register device tokens. On Linux, create the value with
-   `base64 -w 0 android/app/google-services.json` and paste its output into the
-   secret (do not add the JSON file to Git).
-4. Rebuild and install the APK, sign in, and enable Push Notifications. The OS
-   permission prompt must be accepted. Admin-published notifications remain in
-   the in-app inbox; push delivery is sent separately to opted-in, active
-   accounts.
+3. Configure Firebase Cloud Messaging HTTP v1 credentials for the EAS project
+   under its Android credentials. Separately, store a base64-encoded copy of
+   `google-services.json` in the GitHub Actions secret
+   `FIREBASE_ANDROID_CONFIG_BASE64` so workflow-built APKs contain the matching
+   Firebase app configuration. On Linux, create the secret value with
+   `base64 -w 0 android/app/google-services.json` (do not add the JSON file to
+   Git). The JSON file alone does not configure FCM delivery credentials.
+4. For iOS, register the bundle ID `com.westcottreservebank.simulator` with
+   Apple Developer and configure an APNs authentication key in the EAS
+   project's iOS credentials. Build and install an iOS app through EAS; the
+   Android APK workflow does not build iOS.
+5. Rebuild and install the native app, sign in, and enable Push Notifications.
+   The OS permission prompt must be accepted. Admin-published notifications
+   remain in the in-app inbox; push delivery is sent separately to opted-in,
+   active accounts.
 
 Currency estimates use dated ECB reference rates through Frankfurter, are
 indicative only, and update the selected simulated account balance/currency
@@ -332,6 +358,12 @@ grant administrative access.
      `BREVO_SENDER_NAME`.
    - Optional secret or variable: `BREVO_REPLY_TO_EMAIL`; the email API
      defaults to `support@westcottreserve.com`.
+   - Required browser-push values: `EXPO_PUBLIC_WEB_PUSH_VAPID_PUBLIC_KEY`,
+     `WEB_PUSH_VAPID_PRIVATE_KEY`, and `WEB_PUSH_CONTACT_EMAIL` as described
+     in [Push notification setup](#push-notification-setup). The workflow
+     fails before deployment if these are missing.
+   - Required Android push build value: `FIREBASE_ANDROID_CONFIG_BASE64`;
+     FCM v1 delivery credentials must also be configured in EAS.
 
    Service-role, Brevo API, Android signing, and Vercel tokens remain
    server-side or in the build environment and are never passed into the APK
@@ -339,8 +371,8 @@ grant administrative access.
    files are not uploaded to GitHub or Vercel.
 
 The console can suspend or reactivate accounts, flag transactions, mark them
-paused, answer
-customer-care messages, publish in-app notifications, send Brevo emails, and
+paused, answer customer-care messages, publish in-app notifications and push
+alerts, send Brevo emails, and
 toggle the seeded Cards, Savings, Bill payments, and Transfers feature gates.
 In **Accounts**, admins can also block outgoing transfers for one account. The
 app then rejects transfer attempts with a support message, and the admin action

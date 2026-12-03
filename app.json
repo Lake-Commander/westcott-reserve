@@ -10,6 +10,7 @@
     },
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "com.westcottreservebank.simulator",
       "supportsTablet": true
     },
     "android": {
@@ -18,13 +19,20 @@
         "backgroundColor": "#0F172A"
       },
       "package": "com.westcottreservebank.simulator",
+      "googleServicesFile": "./android/app/google-services.json",
       "permissions": []
     },
     "plugins": [
       "expo-sharing",
       "expo-font",
       "expo-status-bar",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "default",
+          "color": "#7052FF"
+        }
+      ],
       [
         "expo-splash-screen",
         {

@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import ScreenWrapper from '../components/ScreenWrapper';
 import { useAppTheme } from '../hooks/useAppTheme';
 import { supabase } from '../services/supabaseClient';
+import { sendPushEvent } from '../services/pushNotificationService';
 
 const ContactUsScreen = ({ navigation }) => {
   const { theme } = useAppTheme();
@@ -35,13 +36,21 @@ const ContactUsScreen = ({ navigation }) => {
         throw new Error('Sign in with an account that has an email address to contact support.');
       }
 
-      const { error } = await supabase.from('customer_care_messages').insert({
+      const { data: supportMessage, error } = await supabase.from('customer_care_messages').insert({
         user_id: user.id,
         email: user.email,
         subject: subject.trim(),
         message: message.trim(),
-      });
+      }).select('id').single();
       if (error) throw error;
+      try {
+        await sendPushEvent({
+          type: 'customer_care_message',
+          messageId: supportMessage.id,
+        });
+      } catch (pushError) {
+        console.warn('Customer-care message sent but admin push delivery failed:', pushError.message);
+      }
 
       setSubject('');
       setMessage('');

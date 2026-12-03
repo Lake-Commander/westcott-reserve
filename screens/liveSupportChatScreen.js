@@ -16,6 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 import ScreenWrapper from '../components/ScreenWrapper';
 import { useAppTheme } from '../hooks/useAppTheme';
 import { supabase } from '../services/supabaseClient';
+import { sendPushEvent } from '../services/pushNotificationService';
 
 const LiveSupportChatScreen = ({ navigation }) => {
   const { theme } = useAppTheme();
@@ -192,14 +193,23 @@ const LiveSupportChatScreen = ({ navigation }) => {
     
     try {
       const { data: authData } = await supabase.auth.getUser();
-      const { error } = await supabase.from('support_chat_messages').insert({
+      const { data: sentMessage, error } = await supabase.from('support_chat_messages').insert({
         session_id: session.id,
         sender_id: authData.user.id,
         sender_role: 'user',
         message: value,
-      });
+      }).select('id').single();
       
       if (error) throw error;
+      try {
+        await sendPushEvent({
+          type: 'support_message',
+          sessionId: session.id,
+          messageId: sentMessage.id,
+        });
+      } catch (pushError) {
+        console.warn('Support message sent but admin push delivery failed:', pushError.message);
+      }
     } catch (error) {
       Alert.alert('Error', 'Message failed to send. Please try again.');
       setDraft(value); // Restore draft if it fails

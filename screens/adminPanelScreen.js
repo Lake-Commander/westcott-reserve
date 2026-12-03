@@ -12,6 +12,7 @@ import {
   TouchableOpacity,
   View,
   useWindowDimensions,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../services/supabaseClient';
@@ -27,6 +28,8 @@ import {
 } from '../services/appUiConfig';
 import { formatCurrencyAmount, getIndicativeFxRate } from '../services/fxRateService';
 import { requiresTotpChallenge, verifyCurrentTotpCode } from '../services/mfaService';
+import { getAppSettings, updateAppSettings } from '../services/appSettingsService';
+import { registerPushNotifications } from '../services/pushNotificationService';
 import BrandLockup from '../components/BrandLockup';
 
 const COLORS = {
@@ -73,55 +76,25 @@ async function callAdminEmailApi(payload) {
   return result;
 }
 
-async function sendPushNotifications(audienceUserId, title, message) {
-  const { data: tokenRows, error } = await supabase.rpc('admin_list_push_tokens', {
-    p_audience_user_id: audienceUserId,
-  });
+async function sendAdminPushNotification(payload) {
+  const { data, error } = await supabase.auth.getSession();
   if (error) throw error;
+  const token = data.session?.access_token;
+  if (!token) throw new Error('Your admin session has expired. Sign in again.');
 
-  const tokens = [...new Set(
-    (tokenRows || [])
-      .map((row) => row.expo_push_token)
-      .filter((token) => typeof token === 'string' && token.startsWith('ExponentPushToken['))
-  )];
-  if (tokens.length === 0) return 0;
-
-  for (let index = 0; index < tokens.length; index += 100) {
-    const messages = tokens.slice(index, index + 100).map((to) => ({
-      to,
-      title,
-      body: message,
-      sound: 'default',
-      channelId: 'default',
-      data: { screen: 'notifications' },
-    }));
-    const response = await fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Accept-Encoding': 'gzip, deflate',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(messages),
-    });
-    if (!response.ok) {
-      throw new Error(`Push service returned HTTP ${response.status}.`);
-    }
-    let result;
-    try {
-      result = await response.json();
-    } catch {
-      throw new Error('Push service returned an unreadable response.');
-    }
-    if (!Array.isArray(result.data) || result.data.length !== messages.length) {
-      throw new Error('Push service did not confirm every notification request.');
-    }
-    const failedTicket = result.data?.find((ticket) => ticket.status === 'error');
-    if (failedTicket) {
-      throw new Error(failedTicket.message || 'The push service rejected a notification.');
-    }
+  const response = await fetch('/api/admin/send-push', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(result.error || `Push service returned HTTP ${response.status}.`);
   }
-  return tokens.length;
+  return result;
 }
 
 async function fetchAdminTransactions() {
@@ -239,6 +212,7 @@ function FundAccountPanel({ profile, disabled, onFunded }) {
     setBusy(true);
     setErrorMsg('');
     try {
+      const transferStartedAt = new Date().toISOString();
       const { error } = await supabase.rpc('admin_add_funds', {
         p_user_id: profile.id,
         p_amount: numAmount,
@@ -247,6 +221,26 @@ function FundAccountPanel({ profile, disabled, onFunded }) {
       });
       if (error) throw error;
       setAmount('');
+      try {
+        const { data: transaction, error: transactionError } = await supabase
+          .from('transactions')
+          .select('id')
+          .eq('user_id', profile.id)
+          .eq('type', 'CREDIT')
+          .eq('amount', numAmount)
+          .gte('created_at', transferStartedAt)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (transactionError) throw transactionError;
+        if (!transaction?.id) throw new Error('The deposit transaction could not be located.');
+        await sendAdminPushNotification({
+          type: 'transaction',
+          transactionId: transaction.id,
+        });
+      } catch (pushError) {
+        setErrorMsg(`Funds were added, but push delivery could not be confirmed: ${pushError.message}`);
+      }
       await onFunded();
     } catch (error) {
       setErrorMsg(error.message || 'Failed to add funds.');
@@ -473,10 +467,36 @@ export default function AdminPanelScreen() {
   const [feedback, setFeedback] = useState('');
   const [feedbackError, setFeedbackError] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [desktopNotificationsEnabled, setDesktopNotificationsEnabled] = useState(false);
+  const [browserNotificationsEnabled, setBrowserNotificationsEnabled] = useState(false);
 
   const returnToWebsite = () => {
     if (typeof window !== 'undefined') window.location.assign('/');
+  };
+
+  const enableBrowserNotifications = async () => {
+    if (!session?.user?.id) {
+      setFeedback('Sign in again before enabling browser notifications.');
+      setFeedbackError(true);
+      return;
+    }
+
+    const registration = registerPushNotifications(session.user.id);
+    setBusy(true);
+    setFeedback('');
+    setFeedbackError(false);
+    try {
+      await registration;
+      const saved = await updateAppSettings(session.user.id, {
+        push_notifications_enabled: true,
+      });
+      setBrowserNotificationsEnabled(saved.push_notifications_enabled);
+      setFeedback('Browser notifications are enabled for live chat, deposit, and customer-care alerts.');
+    } catch (error) {
+      setFeedback(error.message || 'Unable to enable browser notifications.');
+      setFeedbackError(true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const checkSession = useCallback(async () => {
@@ -611,10 +631,40 @@ export default function AdminPanelScreen() {
   }, [authorized, loadData]);
 
   useEffect(() => {
-    if (!authorized) return undefined;
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      setDesktopNotificationsEnabled(window.Notification.permission === 'granted');
+    let active = true;
+    const userId = session?.user?.id;
+    if (
+      !authorized ||
+      Platform.OS !== 'web' ||
+      !userId ||
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      window.Notification.permission !== 'granted'
+    ) {
+      setBrowserNotificationsEnabled(false);
+      return () => {
+        active = false;
+      };
     }
+
+    getAppSettings(userId)
+      .then(async (settings) => {
+        if (!settings.push_notifications_enabled) return;
+        await registerPushNotifications(userId, { requestPermission: false });
+        if (active) setBrowserNotificationsEnabled(true);
+      })
+      .catch((error) => {
+        console.warn('Browser push registration could not be synchronized:', error);
+        if (active) setBrowserNotificationsEnabled(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authorized, session?.user?.id]);
+
+  useEffect(() => {
+    if (!authorized) return undefined;
     const channel = supabase
       .channel('admin-event-feed')
       .on('postgres_changes', {
@@ -626,9 +676,6 @@ export default function AdminPanelScreen() {
         const chat = chatSessions.find((item) => item.id === payload.new.session_id);
         const sender = chat?.profile?.name || chat?.profile?.email || 'A customer';
         setFeedback(`${sender} sent a live support message.`);
-        if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
-          new window.Notification(`Message from ${sender}`, { body: payload.new.message });
-        }
       })
       .on('postgres_changes', {
         event: 'INSERT',
@@ -639,18 +686,6 @@ export default function AdminPanelScreen() {
         const profile = profiles.find((item) => item.id === payload.new.user_id);
         const recipient = profile?.name || profile?.email || 'a customer';
         setFeedback(`A deposit was received by ${recipient}.`);
-        sendPushNotifications(
-          payload.new.user_id,
-          'Deposit received',
-          `${payload.new.amount} was added to your account.`
-        ).catch((error) => {
-          console.warn('Automatic deposit push failed:', error);
-        });
-        if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
-          new window.Notification('Deposit received', {
-            body: `${recipient} received ${payload.new.amount}.`,
-          });
-        }
       })
       .subscribe();
 
@@ -967,7 +1002,7 @@ export default function AdminPanelScreen() {
       let actionMessage = restricted
         ? 'Outgoing transfers are blocked for this account.'
         : 'Outgoing transfers are enabled for this account.';
-      let emailFailed = false;
+      let deliveryFailed = false;
       if (restricted) {
         try {
           await callAdminEmailApi({
@@ -976,8 +1011,24 @@ export default function AdminPanelScreen() {
           });
           actionMessage += ' The account notification email was sent.';
         } catch (error) {
-          emailFailed = true;
+          deliveryFailed = true;
           actionMessage += ` The restriction is active, but the email could not be sent: ${error.message}`;
+        }
+        try {
+          const delivery = await sendAdminPushNotification({
+            type: 'transfer_restriction',
+            audienceUserId: profile.id,
+          });
+          actionMessage += delivery.sent > 0
+            ? ` Push sent to ${delivery.sent} opted-in device${delivery.sent === 1 ? '' : 's'}.`
+            : ' No opted-in push devices were available.';
+          if (delivery.failed > 0) {
+            actionMessage += ` ${delivery.failed} push ${delivery.failed === 1 ? 'delivery' : 'deliveries'} failed.`;
+            deliveryFailed = true;
+          }
+        } catch (error) {
+          deliveryFailed = true;
+          actionMessage += ` Push delivery failed: ${error.message}`;
         }
       }
 
@@ -989,7 +1040,7 @@ export default function AdminPanelScreen() {
         actionMessage += ` The restriction change succeeded, but the account list could not refresh: ${error.message}`;
       }
       setFeedback(actionMessage);
-      setFeedbackError(emailFailed || refreshFailed);
+      setFeedbackError(deliveryFailed || refreshFailed);
     } catch (error) {
       setFeedback(error.message || 'Unable to update the account transfer restriction.');
       setFeedbackError(true);
@@ -1011,6 +1062,7 @@ export default function AdminPanelScreen() {
       if (error) throw error;
 
       let emailStatus = 'Reply saved.';
+      let deliveryFailed = false;
       try {
         await callAdminEmailApi({
           type: 'support_reply',
@@ -1020,12 +1072,31 @@ export default function AdminPanelScreen() {
         emailStatus = 'Reply saved and emailed to the customer.';
       } catch (emailError) {
         emailStatus = `Reply saved, but email could not be sent: ${emailError.message}`;
-        setFeedbackError(true);
+        deliveryFailed = true;
+      }
+      try {
+        const delivery = await sendAdminPushNotification({
+          type: 'customer_care_reply',
+          messageId: selectedMessage.id,
+        });
+        if (delivery.sent > 0) {
+          emailStatus += ` Push sent to ${delivery.sent} opted-in device${delivery.sent === 1 ? '' : 's'}.`;
+        } else {
+          emailStatus += ' No opted-in push devices were available.';
+        }
+        if (delivery.failed > 0) {
+          emailStatus += ` ${delivery.failed} push ${delivery.failed === 1 ? 'delivery' : 'deliveries'} failed.`;
+          deliveryFailed = true;
+        }
+      } catch (pushError) {
+        emailStatus += ` Push delivery failed: ${pushError.message}`;
+        deliveryFailed = true;
       }
       setReply('');
       setSelectedMessage(null);
       await loadData();
       setFeedback(emailStatus);
+      setFeedbackError(deliveryFailed);
     } catch (error) {
       setFeedback(error.message || 'Unable to save the reply.');
       setFeedbackError(true);
@@ -1040,21 +1111,21 @@ export default function AdminPanelScreen() {
     setFeedbackError(false);
     try {
       const { data: authData } = await supabase.auth.getUser();
-      const { error } = await supabase.from('support_chat_messages').insert({
+      const { data: sentMessage, error } = await supabase.from('support_chat_messages').insert({
         session_id: activeSessionId,
         sender_id: authData.user.id,
         sender_role: 'admin',
         message: liveReplyText.trim(),
-      });
+      }).select('id').single();
       if (error) throw error;
       const activeChat = chatSessions.find((chat) => chat.id === activeSessionId);
       if (activeChat?.user_id) {
         try {
-          await sendPushNotifications(
-            activeChat.user_id,
-            'Support replied',
-            liveReplyText.trim()
-          );
+          await sendAdminPushNotification({
+            type: 'support_reply',
+            sessionId: activeSessionId,
+            messageId: sentMessage.id,
+          });
         } catch (pushError) {
           console.warn('Live reply saved but push delivery failed:', pushError);
         }
@@ -1074,7 +1145,7 @@ export default function AdminPanelScreen() {
     setFeedbackError(false);
     try {
       const audienceUserId = noticeUserId.trim() || null;
-      const { error } = await supabase.rpc('admin_create_notification', {
+      const { data: notificationId, error } = await supabase.rpc('admin_create_notification', {
         p_title: noticeTitle.trim(),
         p_message: noticeMessage.trim(),
         p_audience_user_id: audienceUserId,
@@ -1105,14 +1176,17 @@ export default function AdminPanelScreen() {
       setEmailNotification(false);
       if (pushNotification) {
         try {
-          const delivered = await sendPushNotifications(
-            audienceUserId,
-            noticeTitle.trim(),
-            noticeMessage.trim()
-          );
-          status += delivered > 0
-            ? ` Push sent to ${delivered} opted-in device${delivered === 1 ? '' : 's'}.`
+          const delivery = await sendAdminPushNotification({
+            type: 'notification',
+            notificationId,
+          });
+          status += delivery.sent > 0
+            ? ` Push sent to ${delivery.sent} opted-in device${delivery.sent === 1 ? '' : 's'}.`
             : ' No opted-in devices were available for push delivery.';
+          if (delivery.failed > 0) {
+            status += ` ${delivery.failed} push ${delivery.failed === 1 ? 'delivery' : 'deliveries'} failed.`;
+            deliveryFailed = true;
+          }
         } catch (pushError) {
           status += ` Push delivery failed: ${pushError.message}`;
           deliveryFailed = true;
@@ -1756,13 +1830,18 @@ export default function AdminPanelScreen() {
                 )}
               </Card>
             ))}
-            {!desktopNotificationsEnabled && typeof window !== 'undefined' && 'Notification' in window && (
-              <Button title="Enable desktop notifications" onPress={() => {
-                if (typeof window !== 'undefined' && 'Notification' in window) {
-                  window.Notification.requestPermission()
-                    .then((permission) => setDesktopNotificationsEnabled(permission === 'granted'));
-                }
-              }} secondary />
+            {!browserNotificationsEnabled && Platform.OS === 'web' && typeof window !== 'undefined' && 'Notification' in window && (
+              <>
+                <Button
+                  title="Enable browser notifications"
+                  onPress={enableBrowserNotifications}
+                  disabled={busy}
+                  secondary
+                />
+                <Text style={styles.mutedText}>
+                  Receive live chat, deposit, and customer-care alerts while this admin page is in the background. On iPhone or iPad, add the site to your Home Screen first.
+                </Text>
+              </>
             )}
             {chatSessions.length === 0 && <Text style={styles.mutedText}>No chat sessions exist.</Text>}
           </>

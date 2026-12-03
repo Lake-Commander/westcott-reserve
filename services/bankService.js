@@ -1,5 +1,6 @@
 // services/bankService.js
 import { supabase } from './supabaseClient';
+import { sendTransactionPushNotification } from './pushNotificationService';
 
 export const BankService = {
   getAccountOverview: async (userId) => {
@@ -315,6 +316,11 @@ export const BankService = {
         .eq('user_id', senderId);
       if (metadataError) {
         console.warn('Transfer succeeded but transaction metadata update failed:', metadataError.message);
+      }
+      try {
+        await sendTransactionPushNotification(transactionId);
+      } catch (pushError) {
+        console.warn('Transfer succeeded but background push delivery failed:', pushError.message);
       }
     }
 

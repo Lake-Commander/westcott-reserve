@@ -23,11 +23,12 @@ async function recordDeviceSignIn(userId) {
 }
 
 async function syncPushRegistration(userId) {
-  if (Platform.OS === 'web') return;
   try {
     const settings = await getAppSettings(userId);
     if (settings.push_notifications_enabled) {
-      await registerPushNotifications(userId);
+      await registerPushNotifications(userId, {
+        requestPermission: Platform.OS !== 'web',
+      });
     }
   } catch (error) {
     console.warn('Push registration could not be synchronized:', error);

@@ -6,7 +6,6 @@ import ScreenWrapper from '../components/ScreenWrapper';
 import { useAppTheme } from '../hooks/useAppTheme';
 import { supabase } from '../services/supabaseClient';
 import { getAppSettings } from '../services/appSettingsService';
-import { showLocalNotification } from '../services/pushNotificationService';
 
 export default function NotificationsScreen({ navigation }) {
   const { theme } = useAppTheme();
@@ -41,11 +40,6 @@ export default function NotificationsScreen({ navigation }) {
                 const notification = payload.new;
                 if (!active || (notification.audience_user_id && notification.audience_user_id !== userId)) {
                   return;
-                }
-                if (settings.push_notifications_enabled) {
-                  showLocalNotification(notification.title, notification.message).catch((error) => {
-                    console.warn('Unable to show notification alert:', error);
-                  });
                 }
                 if (!settings.in_app_notifications_enabled) return;
                 setNotifications((current) => [

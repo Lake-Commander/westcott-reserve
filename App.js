@@ -1,5 +1,5 @@
 // App.js
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { View, StyleSheet, TouchableOpacity, Platform } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
@@ -163,11 +163,46 @@ const MainTabs = () => {
 };
 
 const App = () => {
-  const [showAppOnWeb, setShowAppOnWeb] = useState(false);
+  const [showAppOnWeb, setShowAppOnWeb] = useState(() =>
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('open') === 'app'
+  );
   const webPath =
     Platform.OS === "web" && typeof window !== "undefined"
       ? window.location.pathname.replace(/\/+$/, "") || "/"
       : "/";
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+
+    if (!document.querySelector('link[rel="manifest"]')) {
+      const manifest = document.createElement('link');
+      manifest.rel = 'manifest';
+      manifest.href = '/manifest.webmanifest';
+      document.head.appendChild(manifest);
+    }
+
+    const appleWebApp = document.querySelector('meta[name="apple-mobile-web-app-capable"]');
+    if (!appleWebApp) {
+      const meta = document.createElement('meta');
+      meta.name = 'apple-mobile-web-app-capable';
+      meta.content = 'yes';
+      document.head.appendChild(meta);
+    }
+    if (!document.querySelector('link[rel="apple-touch-icon"]')) {
+      const icon = document.createElement('link');
+      icon.rel = 'apple-touch-icon';
+      icon.href = '/app-icon.png';
+      document.head.appendChild(icon);
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/service-worker.js').catch((error) => {
+        console.warn('Browser push service worker registration failed:', error);
+      });
+    }
+  }, []);
 
   if (webPath === "/admin") {
     return <AdminPanelScreen />;

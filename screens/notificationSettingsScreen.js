@@ -1,6 +1,6 @@
 // screens/notificationSettingsScreen.js
 import React, { useEffect, useState } from 'react';
-import { Alert, View, Text, StyleSheet, Switch, TouchableOpacity, ScrollView } from 'react-native';
+import { Alert, View, Text, StyleSheet, Switch, TouchableOpacity, ScrollView, Platform } from 'react-native';
 import { useSelector } from 'react-redux';
 import { Ionicons } from '@expo/vector-icons';
 import ScreenWrapper from '../components/ScreenWrapper';
@@ -117,7 +117,9 @@ const NotificationSettingsScreen = ({ navigation }) => {
             <View style={styles.textCol}>
               <Text style={[styles.rowTitle, { color: theme.textPrimary }]}>Push Notifications</Text>
               <Text style={[styles.rowDesc, { color: theme.textSecondary }]}>
-                Receive admin-published alerts on this device, including while signed in or when the app is in the background. Device permission and project setup are required.
+                {Platform.OS === 'web'
+                  ? 'Receive alerts from this browser, including in the background. HTTPS and browser permission are required. On iPhone or iPad, add this site to your Home Screen and open it there.'
+                  : 'Receive admin-published alerts on this device, including while signed in or when the app is in the background. Device permission and project setup are required.'}
               </Text>
             </View>
             <Switch

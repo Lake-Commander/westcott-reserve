@@ -1,6 +1,11 @@
 {
   "buildCommand": "npx expo export --platform web",
   "outputDirectory": "dist",
+  "functions": {
+    "api/admin/send-push.js": {
+      "maxDuration": 60
+    }
+  },
   "rewrites": [
     {
       "source": "/admin",
@@ -38,6 +43,19 @@
         {
           "key": "Content-Disposition",
           "value": "attachment; filename=\"Westcott Reserve.apk\""
+        }
+      ]
+    },
+    {
+      "source": "/service-worker.js",
+      "headers": [
+        {
+          "key": "Service-Worker-Allowed",
+          "value": "/"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
         }
       ]
     }

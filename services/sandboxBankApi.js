@@ -1,5 +1,6 @@
 // services/sandboxBankApi.js
 import { supabase } from './supabaseClient';
+import { sendTransactionPushNotification } from './pushNotificationService';
 
 export const INSTITUTIONS = [
   { id: 'westcott', name: 'Westcott Reserve (Internal)', code: 'WR01' },
@@ -89,17 +90,24 @@ export const SandboxBankApi = {
   simulateDirectInflow: async (userId, amount, currency = 'USD') => {
     const ref = `WR-DEP-${Math.floor(100000 + Math.random() * 900000)}`;
 
-    const { data: profile } = await supabase
+    const { data: profile, error: profileError } = await supabase
       .from('profiles')
       .select('balance')
       .eq('id', userId)
       .single();
+    if (profileError) throw profileError;
 
     const newBalance = (parseFloat(profile?.balance) || 0) + parseFloat(amount);
 
-    await supabase.from('profiles').update({ balance: newBalance }).eq('id', userId);
+    const { error: balanceError } = await supabase
+      .from('profiles')
+      .update({ balance: newBalance })
+      .eq('id', userId);
+    if (balanceError) throw balanceError;
 
-    await supabase.from('transactions').insert({
+    const { data: transaction, error: transactionError } = await supabase
+      .from('transactions')
+      .insert({
       user_id: userId,
       type: 'CREDIT',
       amount: parseFloat(amount),
@@ -108,7 +116,15 @@ export const SandboxBankApi = {
       reference: ref,
       category: 'Deposit',
       note: 'Inbound Wire Credit',
-    });
+      })
+      .select('id')
+      .single();
+    if (transactionError) throw transactionError;
+    try {
+      await sendTransactionPushNotification(transaction.id);
+    } catch (pushError) {
+      console.warn('Deposit recorded but background push delivery failed:', pushError.message);
+    }
 
     return { success: true, reference: ref, newBalance };
   },
