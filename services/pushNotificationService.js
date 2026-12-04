@@ -50,7 +50,22 @@ function decodeVapidPublicKey(value) {
   return Uint8Array.from(raw, (character) => character.charCodeAt(0));
 }
 
+function isIosWebBrowser() {
+  if (typeof navigator === 'undefined') return false;
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function isStandaloneWebApp() {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+}
+
 async function registerWebPushNotifications(userId, requestPermission) {
+  if (isIosWebBrowser() && !isStandaloneWebApp()) {
+    throw new Error('On iPhone or iPad, first use Share > Add to Home Screen, then open Westcott Reserve from its Home Screen icon and enable notifications here.');
+  }
+
   if (
     typeof window === 'undefined' ||
     !window.isSecureContext ||
@@ -58,7 +73,7 @@ async function registerWebPushNotifications(userId, requestPermission) {
     !('serviceWorker' in navigator) ||
     !('PushManager' in window)
   ) {
-    throw new Error('Browser push notifications require a supported browser and a secure HTTPS connection.');
+    throw new Error('This browser does not support background push notifications. Use an up-to-date browser over HTTPS.');
   }
 
   const vapidPublicKey = process.env.EXPO_PUBLIC_WEB_PUSH_VAPID_PUBLIC_KEY;
@@ -72,9 +87,7 @@ async function registerWebPushNotifications(userId, requestPermission) {
   }
   if (permission !== 'granted') {
     if (!requestPermission && permission === 'default') return null;
-    throw new Error(
-      'Notification permission was not granted. On iPhone or iPad, add this website to the Home Screen and open the installed app before enabling push.'
-    );
+    throw new Error('Notification permission was not granted. Allow notifications in this browser, then try again.');
   }
 
   const registration = await navigator.serviceWorker.register('/service-worker.js');
@@ -139,10 +152,22 @@ export async function registerPushNotifications(userId, { requestPermission = tr
       `Push token registration failed. Verify the EAS project and Firebase/FCM setup. ${error.message || ''}`.trim()
     );
   }
+  let fcmToken = null;
+  if (Platform.OS === 'android') {
+    try {
+      const deviceToken = await Notifications.getDevicePushTokenAsync();
+      fcmToken = deviceToken.data;
+    } catch (error) {
+      throw new Error(
+        `Firebase device-token registration failed. Verify google-services.json and Android Firebase setup. ${error.message || ''}`.trim()
+      );
+    }
+  }
   const { error } = await supabase.from('push_tokens').upsert(
     {
       user_id: userId,
       expo_push_token: tokenResult.data,
+      fcm_token: fcmToken,
       platform: Platform.OS,
       updated_at: new Date().toISOString(),
     },

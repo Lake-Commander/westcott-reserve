@@ -1,4 +1,6 @@
 const webPush = require('web-push');
+const { cert, getApps, initializeApp } = require('firebase-admin/app');
+const { getMessaging } = require('firebase-admin/messaging');
 
 const PAGE_SIZE = 1000;
 const EXPO_BATCH_SIZE = 100;
@@ -59,6 +61,21 @@ function userFilter(userIds) {
   return `&user_id=in.(${userIds.join(',')})`;
 }
 
+function getFirebaseMessaging() {
+  const encodedCredentials = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
+  if (!encodedCredentials) return null;
+
+  const credentials = JSON.parse(Buffer.from(encodedCredentials, 'base64').toString('utf8'));
+  if (!credentials.project_id || !credentials.client_email || !credentials.private_key) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_BASE64 must contain a Firebase service-account JSON file.');
+  }
+  const app = getApps().find((item) => item.name === 'push-delivery') || initializeApp({
+    credential: cert(credentials),
+    projectId: credentials.project_id,
+  }, 'push-delivery');
+  return getMessaging(app);
+}
+
 function supportedPushEndpoint(endpoint) {
   try {
     const url = new URL(endpoint);
@@ -93,6 +110,21 @@ async function deleteExpiredSubscription(supabaseUrl, serviceKey, endpoint) {
   if (!response.ok) throw new Error('Unable to remove an expired browser subscription.');
 }
 
+async function deleteInvalidFcmTokens(supabaseUrl, serviceKey, tokens) {
+  if (!tokens.length) return;
+  const query = new URLSearchParams({ fcm_token: `in.(${tokens.join(',')})` });
+  const response = await fetch(`${supabaseUrl}/rest/v1/push_tokens?${query}`, {
+    method: 'PATCH',
+    headers: {
+      ...supabaseHeaders(serviceKey),
+      'Content-Type': 'application/json',
+      Prefer: 'return=minimal',
+    },
+    body: JSON.stringify({ fcm_token: null }),
+  });
+  if (!response.ok) throw new Error('Unable to remove expired Firebase device tokens.');
+}
+
 async function deliverNotifications({
   supabaseUrl,
   serviceKey,
@@ -106,8 +138,8 @@ async function deliverNotifications({
   }
 
   const filter = userFilter(recipientUserIds);
-  const [expoTokens, webSubscriptions, enabledRows, suspendedRows] = await Promise.all([
-    fetchRows(supabaseUrl, serviceKey, 'push_tokens', `select=user_id,expo_push_token${filter}`),
+  const [pushTokens, webSubscriptions, enabledRows, suspendedRows] = await Promise.all([
+    fetchRows(supabaseUrl, serviceKey, 'push_tokens', `select=user_id,expo_push_token,fcm_token,platform${filter}`),
     fetchRows(supabaseUrl, serviceKey, 'web_push_subscriptions', `select=user_id,endpoint,subscription${filter}`),
     fetchRows(
       supabaseUrl,
@@ -120,11 +152,22 @@ async function deliverNotifications({
   const enabledUsers = new Set(enabledRows.map((row) => row.user_id));
   const suspendedUsers = new Set(suspendedRows.map((row) => row.user_id));
   const eligible = (row) => enabledUsers.has(row.user_id) && !suspendedUsers.has(row.user_id);
+  const firebaseMessaging = getFirebaseMessaging();
+  const fcmTokens = firebaseMessaging ? [...new Set(
+    pushTokens
+      .filter((row) => eligible(row) && row.platform === 'android')
+      .map((row) => row.fcm_token)
+      .filter((token) => typeof token === 'string' && token.length > 0)
+  )] : [];
+  const fcmTokenSet = new Set(fcmTokens);
   const tokens = [...new Set(
-    expoTokens
+    pushTokens
       .filter(eligible)
       .map((row) => row.expo_push_token)
       .filter((token) => typeof token === 'string' && token.startsWith('ExponentPushToken['))
+      .filter((token) => !firebaseMessaging || !pushTokens.some(
+        (row) => row.expo_push_token === token && row.platform === 'android' && fcmTokenSet.has(row.fcm_token)
+      ))
   )];
   const subscriptions = webSubscriptions.filter(
     (row) => eligible(row) &&
@@ -138,6 +181,42 @@ async function deliverNotifications({
     result.failed += count;
     if (result.errors.length < 5) result.errors.push(error);
   };
+
+  if (firebaseMessaging && fcmTokens.length) {
+    for (let offset = 0; offset < fcmTokens.length; offset += 500) {
+      const batch = fcmTokens.slice(offset, offset + 500);
+      try {
+        const response = await firebaseMessaging.sendEachForMulticast({
+          tokens: batch,
+          notification: { title, body: message.slice(0, 500) },
+          data: { screen: url === '/admin' ? 'admin' : 'notifications' },
+          android: {
+            priority: 'high',
+            notification: { channelId: 'default', sound: 'default' },
+          },
+        });
+        const invalidTokens = [];
+        response.responses.forEach((item, index) => {
+          if (item.success) {
+            result.sent += 1;
+          } else if (
+            item.error?.code === 'messaging/registration-token-not-registered' ||
+            item.error?.code === 'messaging/invalid-registration-token'
+          ) {
+            invalidTokens.push(batch[index]);
+          } else {
+            recordError(item.error?.message || 'Firebase rejected a push notification.');
+          }
+        });
+        if (invalidTokens.length) {
+          recordError('Firebase device token is no longer registered.', invalidTokens.length);
+        }
+        await deleteInvalidFcmTokens(supabaseUrl, serviceKey, invalidTokens);
+      } catch (error) {
+        recordError(`Firebase push request failed: ${error.message || 'unknown error'}.`, batch.length);
+      }
+    }
+  }
 
   for (let offset = 0; offset < tokens.length; offset += EXPO_BATCH_SIZE) {
     const messages = tokens.slice(offset, offset + EXPO_BATCH_SIZE).map((to) => ({
@@ -339,7 +418,7 @@ module.exports = async function handler(req, res) {
       deliveryGroups = [{
         recipientUserIds: [sessions[0].user_id],
         title: 'Support replied',
-        message: messages[0].message,
+        message: messages[0].message || 'Support sent an attachment.',
       }];
     } else if (payload.type === 'customer_care_message') {
       if (!validUuid(payload.messageId)) {
@@ -397,7 +476,7 @@ module.exports = async function handler(req, res) {
         ? [{
             recipientUserIds: adminUserIds,
             title: 'New live support message',
-            message: messages[0].message,
+            message: messages[0].message || 'A customer sent an attachment.',
             url: '/admin',
           }]
         : [];

@@ -10,13 +10,18 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
-  Keyboard
+  Keyboard,
+  Image,
+  Linking,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import ScreenWrapper from '../components/ScreenWrapper';
 import { useAppTheme } from '../hooks/useAppTheme';
 import { supabase } from '../services/supabaseClient';
 import { sendPushEvent } from '../services/pushNotificationService';
+import { uploadSupportAttachments } from '../services/supportAttachmentService';
 
 const LiveSupportChatScreen = ({ navigation }) => {
   const { theme } = useAppTheme();
@@ -30,6 +35,8 @@ const LiveSupportChatScreen = ({ navigation }) => {
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(true);
+  const [attachmentAssets, setAttachmentAssets] = useState([]);
+  const [sendingMessage, setSendingMessage] = useState(false);
 
   const scrollViewRef = useRef();
 
@@ -76,7 +83,7 @@ const LiveSupportChatScreen = ({ navigation }) => {
             // Fetch all messages for these sessions to find the first message (title)
             const { data: allMessages, error: msgError } = await supabase
               .from('support_chat_messages')
-              .select('session_id, message, created_at')
+              .select('session_id, message, attachments, created_at')
               .in('session_id', sessionIds)
               .order('created_at', { ascending: true }); // Earliest first
               
@@ -85,7 +92,9 @@ const LiveSupportChatScreen = ({ navigation }) => {
             // Map the first message to each session
             const historyWithTitles = sessions.map(s => {
               const sMsgs = allMessages?.filter(m => m.session_id === s.id) || [];
-              const firstMsg = sMsgs.length > 0 ? sMsgs[0].message : 'New conversation';
+              const firstMsg = sMsgs.length > 0
+                ? (sMsgs[0].message || (sMsgs[0].attachments?.length ? 'Attachment' : 'New conversation'))
+                : 'New conversation';
               return { ...s, firstMessage: firstMsg };
             });
 
@@ -144,6 +153,43 @@ const LiveSupportChatScreen = ({ navigation }) => {
   }, [view, session]);
 
   // 3. Actions
+  const addAttachments = (assets) => {
+    const availableSlots = 5 - attachmentAssets.length;
+    if (assets.length > availableSlots) {
+      Alert.alert('Attachment limit', 'Add up to 5 attachments per message.');
+    }
+    setAttachmentAssets((current) => [...current, ...assets.slice(0, availableSlots)]);
+  };
+
+  const chooseImages = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Permission required', 'Allow photo access to attach an image.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsMultipleSelection: true,
+      selectionLimit: 5,
+      quality: 0.9,
+    });
+    if (!result.canceled) {
+      addAttachments((result.assets || []).map((asset) => ({
+        ...asset,
+        name: asset.fileName || 'Image',
+      })));
+    }
+  };
+
+  const chooseFiles = async () => {
+    const result = await DocumentPicker.getDocumentAsync({
+      type: ['application/pdf', 'text/plain', 'text/csv', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      multiple: true,
+      copyToCacheDirectory: true,
+    });
+    if (!result.canceled) addAttachments(result.assets || []);
+  };
+
   const openChat = async (selectedSession) => {
     setSession(selectedSession);
     setView('chat');
@@ -187,17 +233,18 @@ const LiveSupportChatScreen = ({ navigation }) => {
 
   const sendMessage = async () => {
     const value = draft.trim();
-    if (!value || !session || session.status === 'closed') return;
-    
-    setDraft(''); // Clear instantly for snappy UX
+    if ((!value && attachmentAssets.length === 0) || !session || session.status === 'closed') return;
+    setSendingMessage(true);
     
     try {
       const { data: authData } = await supabase.auth.getUser();
+      const attachments = await uploadSupportAttachments(attachmentAssets);
       const { data: sentMessage, error } = await supabase.from('support_chat_messages').insert({
         session_id: session.id,
         sender_id: authData.user.id,
         sender_role: 'user',
         message: value,
+        attachments,
       }).select('id').single();
       
       if (error) throw error;
@@ -210,9 +257,12 @@ const LiveSupportChatScreen = ({ navigation }) => {
       } catch (pushError) {
         console.warn('Support message sent but admin push delivery failed:', pushError.message);
       }
+      setDraft('');
+      setAttachmentAssets([]);
     } catch (error) {
       Alert.alert('Error', 'Message failed to send. Please try again.');
-      setDraft(value); // Restore draft if it fails
+    } finally {
+      setSendingMessage(false);
     }
   };
 
@@ -323,7 +373,23 @@ const LiveSupportChatScreen = ({ navigation }) => {
             {messages.map((msg) => (
               <View key={msg.id} style={[styles.messageRow, msg.sender_role === 'user' && styles.userRow]}>
                 <View style={[styles.bubble, { backgroundColor: msg.sender_role === 'user' ? theme.accent : theme.cardBg, borderColor: theme.cardBorder }]}>
-                  <Text style={[styles.messageText, { color: msg.sender_role === 'user' ? '#FFFFFF' : theme.textPrimary }]}>{msg.message}</Text>
+                  {!!msg.message && <Text style={[styles.messageText, { color: msg.sender_role === 'user' ? '#FFFFFF' : theme.textPrimary }]}>{msg.message}</Text>}
+                  {(msg.attachments || []).map((attachment, index) => (
+                    <TouchableOpacity
+                      key={`${attachment.url}-${index}`}
+                      style={styles.messageAttachment}
+                      onPress={() => Linking.openURL(attachment.url).catch(() => Alert.alert('Unable to open attachment'))}
+                    >
+                      {attachment.mimeType?.startsWith('image/') ? (
+                        <Image source={{ uri: attachment.url }} style={styles.messageImage} resizeMode="cover" />
+                      ) : (
+                        <View style={styles.fileAttachment}>
+                          <Ionicons name="document-outline" size={18} color={msg.sender_role === 'user' ? '#FFFFFF' : theme.accent} />
+                          <Text numberOfLines={1} style={{ color: msg.sender_role === 'user' ? '#FFFFFF' : theme.textPrimary, flexShrink: 1 }}>{attachment.name}</Text>
+                        </View>
+                      )}
+                    </TouchableOpacity>
+                  ))}
                   <Text style={[styles.timeText, { color: msg.sender_role === 'user' ? 'rgba(255,255,255,0.82)' : theme.textMuted }]}>
                     {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </Text>
@@ -336,6 +402,18 @@ const LiveSupportChatScreen = ({ navigation }) => {
           </ScrollView>
         )}
 
+        {attachmentAssets.length > 0 && (
+          <ScrollView horizontal style={styles.pendingAttachments} contentContainerStyle={styles.pendingAttachmentsContent} keyboardShouldPersistTaps="handled">
+            {attachmentAssets.map((asset, index) => (
+              <View key={`${asset.uri}-${index}`} style={[styles.pendingAttachment, { borderColor: theme.cardBorder, backgroundColor: theme.cardBg }]}>
+                <Text numberOfLines={1} style={[styles.pendingAttachmentName, { color: theme.textSecondary }]}>{asset.name || asset.fileName || 'Attachment'}</Text>
+                <TouchableOpacity accessibilityLabel="Remove attachment" onPress={() => setAttachmentAssets((items) => items.filter((_, itemIndex) => itemIndex !== index))} disabled={sendingMessage}>
+                  <Ionicons name="close-circle" size={18} color={theme.textMuted} />
+                </TouchableOpacity>
+              </View>
+            ))}
+          </ScrollView>
+        )}
         <View
           style={[
             styles.inputBar,
@@ -345,6 +423,12 @@ const LiveSupportChatScreen = ({ navigation }) => {
             },
           ]}
         >
+          <TouchableOpacity style={styles.attachBtn} onPress={chooseImages} disabled={session?.status === 'closed' || loading || sendingMessage || attachmentAssets.length >= 5}>
+            <Ionicons name="image-outline" size={21} color={theme.textSecondary} />
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.attachBtn} onPress={chooseFiles} disabled={session?.status === 'closed' || loading || sendingMessage || attachmentAssets.length >= 5}>
+            <Ionicons name="attach-outline" size={21} color={theme.textSecondary} />
+          </TouchableOpacity>
           <TextInput
             value={draft}
             onChangeText={setDraft}
@@ -352,13 +436,13 @@ const LiveSupportChatScreen = ({ navigation }) => {
             placeholderTextColor={theme.textMuted}
             style={[styles.input, { color: theme.textPrimary }]}
             multiline
-            editable={session?.status !== 'closed' && !loading}
+            editable={session?.status !== 'closed' && !loading && !sendingMessage}
             onFocus={() => setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 100)}
           />
           <TouchableOpacity 
-            style={[styles.sendBtn, { backgroundColor: (!draft.trim() || session?.status === 'closed') ? theme.cardBorder : theme.accent }]} 
+            style={[styles.sendBtn, { backgroundColor: (!draft.trim() && attachmentAssets.length === 0 || session?.status === 'closed' || sendingMessage) ? theme.cardBorder : theme.accent }]}
             onPress={sendMessage}
-            disabled={!draft.trim() || session?.status === 'closed' || loading}
+            disabled={(!draft.trim() && attachmentAssets.length === 0) || session?.status === 'closed' || loading || sendingMessage}
           >
             <Ionicons name="send" size={16} color="#FFFFFF" />
           </TouchableOpacity>
@@ -406,9 +490,17 @@ const styles = StyleSheet.create({
   bubble: { maxWidth: '80%', borderRadius: 18, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 10 },
   messageText: { fontSize: 14, lineHeight: 20 },
   timeText: { fontSize: 10, marginTop: 6, alignSelf: 'flex-end' },
+  messageAttachment: { marginTop: 4, maxWidth: 220 },
+  messageImage: { width: 200, height: 150, borderRadius: 8 },
+  fileAttachment: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   
   // Input
-  inputBar: { flexDirection: 'row', alignItems: 'flex-end', borderTopWidth: 1, paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
+  pendingAttachments: { maxHeight: 44, flexGrow: 0 },
+  pendingAttachmentsContent: { paddingHorizontal: 16, gap: 8, alignItems: 'center' },
+  pendingAttachment: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: 180, borderWidth: 1, borderRadius: 8, paddingVertical: 5, paddingHorizontal: 8 },
+  pendingAttachmentName: { fontSize: 12, flexShrink: 1 },
+  inputBar: { flexDirection: 'row', alignItems: 'flex-end', borderTopWidth: 1, paddingHorizontal: 12, paddingVertical: 12, gap: 6 },
+  attachBtn: { width: 30, height: 42, justifyContent: 'center', alignItems: 'center', marginBottom: 2 },
   input: { flex: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, maxHeight: 120, borderWidth: 1 },
   sendBtn: { width: 42, height: 42, borderRadius: 21, justifyContent: 'center', alignItems: 'center', marginBottom: 2 },
 });

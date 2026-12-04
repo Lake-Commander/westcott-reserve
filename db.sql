@@ -623,12 +623,15 @@ CREATE TABLE IF NOT EXISTS public.customer_care_messages (
   user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   email TEXT NOT NULL,
   subject TEXT NOT NULL CHECK (char_length(subject) BETWEEN 1 AND 160),
-  message TEXT NOT NULL CHECK (char_length(message) BETWEEN 1 AND 5000),
+  message TEXT NOT NULL CHECK (char_length(message) BETWEEN 0 AND 5000),
+  attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
   admin_reply TEXT,
   responded_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT customer_care_messages_content_check
+    CHECK (char_length(message) > 0 OR attachments <> '[]'::jsonb)
 );
 ALTER TABLE public.customer_care_messages ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT ON public.customer_care_messages TO authenticated;
@@ -1544,6 +1547,7 @@ CREATE TABLE IF NOT EXISTS public.push_tokens (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   expo_push_token TEXT NOT NULL UNIQUE,
+  fcm_token TEXT,
   platform TEXT NOT NULL CHECK (platform IN ('android', 'ios')),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -1848,6 +1852,9 @@ CREATE TABLE IF NOT EXISTS public.support_chat_messages (
   sender_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   sender_role TEXT NOT NULL CHECK (sender_role IN ('user', 'admin')),
   message TEXT NOT NULL,
+  attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
+  CONSTRAINT support_chat_messages_content_check
+    CHECK (char_length(message) > 0 OR attachments <> '[]'::jsonb),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

@@ -119,7 +119,7 @@ const NotificationSettingsScreen = ({ navigation }) => {
               <Text style={[styles.rowDesc, { color: theme.textSecondary }]}>
                 {Platform.OS === 'web'
                   ? 'Receive alerts from this browser, including in the background. HTTPS and browser permission are required. On iPhone or iPad, add this site to your Home Screen and open it there.'
-                  : 'Receive admin-published alerts on this device, including while signed in or when the app is in the background. Device permission and project setup are required.'}
+                  : 'Receive transaction, support, and admin alerts on this device, including when the app is in the background. Device permission and Firebase setup are required.'}
               </Text>
             </View>
             <Switch

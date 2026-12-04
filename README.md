@@ -15,8 +15,8 @@ not a bank, and it does not conduct real financial transactions.
   device sign-in history.
 - Transaction records generate account-specific in-app inbox notifications.
   The inbox supports unread indicators, read state, and per-account clearing.
-  Foreground mobile event alerts are shown locally; background push delivery
-  still requires the configured Expo push service/server worker.
+  Android push notifications are sent through Firebase Cloud Messaging; iOS
+  uses Expo push and browsers use Web Push.
 - Admin tools for account suspension, audited indicative currency conversion,
   notifications to opted-in push devices, and browser notifications while the
   admin panel is open.
@@ -161,9 +161,10 @@ confirmation and password recovery, not as the sign-in second factor.
 
 ### Push notification setup
 
-Native push delivery requires an Expo EAS project and Android Firebase Cloud
-Messaging configuration. Browser push uses the Web Push API and also requires
-VAPID keys plus the `web_push_subscriptions` migration. Background browser
+Android push delivery uses the native Firebase Cloud Messaging token and
+Firebase Admin SDK from the server. iOS uses Expo push and requires an Expo EAS
+project with APNs credentials. Browser push uses the Web Push API and VAPID
+keys plus the `web_push_subscriptions` migration. Background browser
 notifications require HTTPS. On iPhone and iPad, the site must be added to the
 Home Screen and opened as an installed app (iOS/iPadOS 16.4 or newer).
 
@@ -191,18 +192,25 @@ console's Live Chat section using **Enable browser notifications**.
 2. Register the Android package `com.westcottreservebank.simulator` in Firebase,
    download its `google-services.json`, and place it at
    `android/app/google-services.json` locally. Keep this file out of Git.
-3. Configure Firebase Cloud Messaging HTTP v1 credentials for the EAS project
-   under its Android credentials. Separately, store a base64-encoded copy of
-   `google-services.json` in the GitHub Actions secret
+3. Store a base64-encoded copy of `google-services.json` in the GitHub Actions
+  secret
    `FIREBASE_ANDROID_CONFIG_BASE64` so workflow-built APKs contain the matching
    Firebase app configuration. On Linux, create the secret value with
    `base64 -w 0 android/app/google-services.json` (do not add the JSON file to
-   Git). The JSON file alone does not configure FCM delivery credentials.
-4. For iOS, register the bundle ID `com.westcottreservebank.simulator` with
+  Git). The JSON file alone does not grant the server permission to send FCM.
+4. Create a Google Cloud service account for this Firebase project with the
+  Firebase Cloud Messaging API Admin role, generate a JSON key, and store its
+  base64-encoded contents as the GitHub Actions secret
+  `FIREBASE_SERVICE_ACCOUNT_BASE64` (`base64 -w 0 service-account.json` on
+  Linux). Keep this key private. The workflow verifies its project ID against
+  `google-services.json` and syncs it to Vercel as a server-only secret.
+5. For iOS, register the bundle ID `com.westcottreservebank.simulator` with
    Apple Developer and configure an APNs authentication key in the EAS
    project's iOS credentials. Build and install an iOS app through EAS; the
    Android APK workflow does not build iOS.
-5. Rebuild and install the native app, sign in, and enable Push Notifications.
+6. Apply `supabase/migrations/20261204133000_android_fcm_push_tokens.sql`,
+  rebuild and install the native app, sign in, and enable Push Notifications
+  under Notification Settings.
    The OS permission prompt must be accepted. Admin-published notifications
    remain in the in-app inbox; push delivery is sent separately to opted-in,
    active accounts.

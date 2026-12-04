@@ -13,6 +13,8 @@ import {
   View,
   useWindowDimensions,
   Platform,
+  Image,
+  Linking,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../services/supabaseClient';
@@ -95,6 +97,30 @@ async function sendAdminPushNotification(payload) {
     throw new Error(result.error || `Push service returned HTTP ${response.status}.`);
   }
   return result;
+}
+
+function SupportAttachmentList({ attachments }) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return null;
+  return (
+    <View style={{ gap: 8, marginTop: 8 }}>
+      {attachments.map((attachment, index) => (
+        <Pressable
+          key={`${attachment.url}-${index}`}
+          onPress={() => Linking.openURL(attachment.url).catch((error) => console.warn('Unable to open attachment:', error))}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+        >
+          {attachment.mimeType?.startsWith('image/') ? (
+            <Image source={{ uri: attachment.url }} style={{ width: 72, height: 56, borderRadius: 4 }} resizeMode="cover" />
+          ) : (
+            <Ionicons name="document-outline" size={20} color={COLORS.primary} />
+          )}
+          <Text style={{ color: COLORS.primary, flexShrink: 1, textDecorationLine: 'underline' }}>
+            {attachment.name || 'Open attachment'}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
 }
 
 async function fetchAdminTransactions() {
@@ -553,7 +579,7 @@ export default function AdminPanelScreen() {
           .limit(100),
         supabase
           .from('customer_care_messages')
-          .select('id,user_id,email,subject,message,status,admin_reply,created_at')
+          .select('id,user_id,email,subject,message,attachments,status,admin_reply,created_at')
           .order('created_at', { ascending: false })
           .limit(100),
         supabase.from('app_feature_flags').select('feature_key,label,enabled').order('label'),
@@ -1784,7 +1810,8 @@ export default function AdminPanelScreen() {
                         {activeChatMessages.map(msg => (
                           <View key={msg.id} style={{ marginBottom: 8, alignItems: msg.sender_role === 'admin' ? 'flex-end' : 'flex-start' }}>
                             <View style={{ backgroundColor: msg.sender_role === 'admin' ? COLORS.primary : '#E2E7EF', padding: 10, borderRadius: 8, maxWidth: '85%' }}>
-                              <Text style={{ color: msg.sender_role === 'admin' ? '#FFF' : COLORS.ink, fontSize: 13 }}>{msg.message}</Text>
+                              {!!msg.message && <Text style={{ color: msg.sender_role === 'admin' ? '#FFF' : COLORS.ink, fontSize: 13 }}>{msg.message}</Text>}
+                              <SupportAttachmentList attachments={msg.attachments} />
                             </View>
                           </View>
                         ))}
@@ -1830,16 +1857,16 @@ export default function AdminPanelScreen() {
                 )}
               </Card>
             ))}
-            {!browserNotificationsEnabled && Platform.OS === 'web' && typeof window !== 'undefined' && 'Notification' in window && (
+            {!browserNotificationsEnabled && Platform.OS === 'web' && (
               <>
                 <Button
-                  title="Enable browser notifications"
+                  title="Enable mobile and browser notifications"
                   onPress={enableBrowserNotifications}
                   disabled={busy}
                   secondary
                 />
                 <Text style={styles.mutedText}>
-                  Receive live chat, deposit, and customer-care alerts while this admin page is in the background. On iPhone or iPad, add the site to your Home Screen first.
+                  Receive live chat, deposit, and customer-care alerts while this admin page is in the background. On iPhone or iPad, use Share, choose Add to Home Screen, open Westcott Reserve from its new icon, then enable notifications here. Android browsers can enable notifications directly. HTTPS is required.
                 </Text>
               </>
             )}
@@ -1855,7 +1882,8 @@ export default function AdminPanelScreen() {
                 <Text style={styles.mutedText}>
                   {message.email} · {formatDate(message.created_at)} · {message.status}
                 </Text>
-                <Text style={styles.bodyText}>{message.message}</Text>
+                {!!message.message && <Text style={styles.bodyText}>{message.message}</Text>}
+                <SupportAttachmentList attachments={message.attachments} />
                 {message.admin_reply ? (
                   <Text style={styles.mutedText}>Previous reply: {message.admin_reply}</Text>
                 ) : null}
