@@ -80,14 +80,32 @@ const LiveSupportChatScreen = ({ navigation }) => {
           if (sessions && sessions.length > 0) {
             const sessionIds = sessions.map(s => s.id);
             
-            // Fetch all messages for these sessions to find the first message (title)
-            const { data: allMessages, error: msgError } = await supabase
+            // Fetch all messages for these sessions to find the first message (title).
+            // The fallback keeps history working while the attachment column migration
+            // is pending in an existing Supabase project.
+            let allMessages = null;
+            let historyMessagesError = null;
+
+            const attachmentResult = await supabase
               .from('support_chat_messages')
               .select('session_id, message, attachments, created_at')
               .in('session_id', sessionIds)
-              .order('created_at', { ascending: true }); // Earliest first
-              
-            if (msgError) throw msgError;
+              .order('created_at', { ascending: true });
+
+            allMessages = attachmentResult.data;
+            historyMessagesError = attachmentResult.error;
+
+            if (historyMessagesError?.message?.includes('attachments')) {
+              const textOnlyResult = await supabase
+                .from('support_chat_messages')
+                .select('session_id, message, created_at')
+                .in('session_id', sessionIds)
+                .order('created_at', { ascending: true });
+              allMessages = textOnlyResult.data;
+              historyMessagesError = textOnlyResult.error;
+            }
+
+            if (historyMessagesError) throw historyMessagesError;
 
             // Map the first message to each session
             const historyWithTitles = sessions.map(s => {
@@ -103,7 +121,8 @@ const LiveSupportChatScreen = ({ navigation }) => {
             setHistoryList([]);
           }
         } catch (error) {
-          Alert.alert('Error', 'Unable to load chat history.');
+          console.warn('Unable to load chat history:', error);
+          Alert.alert('Error', error?.message || 'Unable to load chat history.');
         } finally {
           setLoading(false);
         }

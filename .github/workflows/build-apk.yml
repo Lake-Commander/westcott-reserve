@@ -131,8 +131,11 @@ jobs:
           test -n "$EXPO_PUBLIC_WEB_PUSH_VAPID_PUBLIC_KEY" || { echo "Missing EXPO_PUBLIC_WEB_PUSH_VAPID_PUBLIC_KEY repository secret or variable"; exit 1; }
           test -n "$WEB_PUSH_VAPID_PRIVATE_KEY" || { echo "Missing WEB_PUSH_VAPID_PRIVATE_KEY repository secret"; exit 1; }
           test -n "$WEB_PUSH_CONTACT_EMAIL" || { echo "Missing WEB_PUSH_CONTACT_EMAIL repository secret or variable"; exit 1; }
-          test -n "$FIREBASE_SERVICE_ACCOUNT_BASE64" || { echo "Missing FIREBASE_SERVICE_ACCOUNT_BASE64 repository secret; Android background push requires Firebase Admin credentials."; exit 1; }
-          node -e "const fs=require('fs'); const service=JSON.parse(Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_BASE64,'base64')); const app=JSON.parse(fs.readFileSync('android/app/google-services.json','utf8')); if(service.project_id!==app.project_info.project_id) { console.error('Firebase service account project does not match google-services.json'); process.exit(1); }"
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT_BASE64" ]; then
+            node -e "const fs=require('fs'); const service=JSON.parse(Buffer.from(process.env.FIREBASE_SERVICE_ACCOUNT_BASE64,'base64')); const app=JSON.parse(fs.readFileSync('android/app/google-services.json','utf8')); if(service.project_id!==app.project_info.project_id) { console.error('Firebase service account project does not match google-services.json'); process.exit(1); }"
+          else
+            echo "FIREBASE_SERVICE_ACCOUNT_BASE64 is not configured; Android Firebase Admin push delivery will be unavailable."
+          fi
 
           add_production_secret() {
             printf '%s' "$2" | vercel env add "$1" --environment=production --scope="$VERCEL_ORG_ID" --project="$VERCEL_PROJECT_ID" --sensitive --force --yes --token="$VERCEL_TOKEN"
@@ -151,7 +154,9 @@ jobs:
           add_production_config EXPO_PUBLIC_WEB_PUSH_VAPID_PUBLIC_KEY "$EXPO_PUBLIC_WEB_PUSH_VAPID_PUBLIC_KEY"
           add_production_secret WEB_PUSH_VAPID_PRIVATE_KEY "$WEB_PUSH_VAPID_PRIVATE_KEY"
           add_production_config WEB_PUSH_CONTACT_EMAIL "$WEB_PUSH_CONTACT_EMAIL"
-          add_production_secret FIREBASE_SERVICE_ACCOUNT_BASE64 "$FIREBASE_SERVICE_ACCOUNT_BASE64"
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT_BASE64" ]; then
+            add_production_secret FIREBASE_SERVICE_ACCOUNT_BASE64 "$FIREBASE_SERVICE_ACCOUNT_BASE64"
+          fi
           if [ -n "$BREVO_REPLY_TO_EMAIL" ]; then
             add_production_config BREVO_REPLY_TO_EMAIL "$BREVO_REPLY_TO_EMAIL"
           fi
