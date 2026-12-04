@@ -704,7 +704,30 @@ export default function AdminPanelScreen() {
       }, async (payload) => {
         const chat = chatSessions.find((item) => item.id === payload.new.session_id);
         const sender = chat?.profile?.name || chat?.profile?.email || 'A customer';
+        const message = payload.new.message || 'A customer sent an attachment.';
         setFeedback(`${sender} sent a live support message.`);
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification('New live support message', {
+            body: `${sender}: ${message}`,
+            icon: '/app-icon.png',
+            tag: `support-${payload.new.session_id}`,
+          });
+        }
+      })
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'customer_care_messages',
+      }, (payload) => {
+        const subject = payload.new.subject || 'Support request';
+        setFeedback(`New customer-care request: ${subject}.`);
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification('New customer-care message', {
+            body: subject,
+            icon: '/app-icon.png',
+            tag: `customer-care-${payload.new.id}`,
+          });
+        }
       })
       .on('postgres_changes', {
         event: 'INSERT',
@@ -714,7 +737,15 @@ export default function AdminPanelScreen() {
       }, (payload) => {
         const profile = profiles.find((item) => item.id === payload.new.user_id);
         const recipient = profile?.name || profile?.email || 'a customer';
+        const message = `${Number(payload.new.amount).toLocaleString()} was received by ${recipient}.`;
         setFeedback(`A deposit was received by ${recipient}.`);
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification('Money received', {
+            body: message,
+            icon: '/app-icon.png',
+            tag: `deposit-${payload.new.id}`,
+          });
+        }
       })
       .subscribe();
 

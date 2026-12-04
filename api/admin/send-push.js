@@ -1,4 +1,3 @@
-const webPush = require('web-push');
 const { cert, getApps, initializeApp } = require('firebase-admin/app');
 const { getMessaging } = require('firebase-admin/messaging');
 
@@ -154,7 +153,13 @@ async function deliverNotifications({
   const enabledUsers = new Set(enabledRows.map((row) => row.user_id));
   const suspendedUsers = new Set(suspendedRows.map((row) => row.user_id));
   const eligible = (row) => enabledUsers.has(row.user_id) && !suspendedUsers.has(row.user_id);
-  const firebaseMessaging = getFirebaseMessaging();
+  let firebaseMessaging = null;
+  let firebaseInitializationError = null;
+  try {
+    firebaseMessaging = getFirebaseMessaging();
+  } catch (error) {
+    firebaseInitializationError = error.message || 'Firebase push initialization failed.';
+  }
   const fcmTokens = firebaseMessaging ? [...new Set(
     pushTokens
       .filter((row) => eligible(row) && row.platform === 'android')
@@ -188,6 +193,10 @@ async function deliverNotifications({
     result.failed += count;
     if (result.errors.length < 5) result.errors.push(error);
   };
+
+  if (firebaseInitializationError && fcmTokens.length) {
+    recordError(firebaseInitializationError, fcmTokens.length);
+  }
 
   if (firebaseMessaging && fcmTokens.length) {
     for (let offset = 0; offset < fcmTokens.length; offset += 500) {
@@ -276,8 +285,16 @@ async function deliverNotifications({
     if (!vapidPublicKey || !vapidPrivateKey || !contactEmail) {
       recordError('Browser push is not configured on the server (VAPID keys and contact email are required).', subscriptions.length);
     } else {
-      webPush.setVapidDetails(`mailto:${contactEmail}`, vapidPublicKey, vapidPrivateKey);
-      for (let offset = 0; offset < subscriptions.length; offset += WEB_BATCH_SIZE) {
+      let webPush;
+      try {
+        webPush = await import('web-push');
+      } catch (error) {
+        recordError(`Browser push module could not load: ${error.message || 'unknown error'}.`, subscriptions.length);
+        webPush = null;
+      }
+      if (webPush) {
+        webPush.setVapidDetails(`mailto:${contactEmail}`, vapidPublicKey, vapidPrivateKey);
+        for (let offset = 0; offset < subscriptions.length; offset += WEB_BATCH_SIZE) {
         const batch = subscriptions.slice(offset, offset + WEB_BATCH_SIZE);
         const outcomes = await Promise.all(batch.map(async (row) => {
           try {
@@ -295,9 +312,10 @@ async function deliverNotifications({
             return { error: `Browser push delivery failed with HTTP ${error.statusCode || 'unknown'}.` };
           }
         }));
-        for (const outcome of outcomes) {
-          if (outcome.sent) result.sent += 1;
-          else if (outcome.error) recordError(outcome.error);
+          for (const outcome of outcomes) {
+            if (outcome.sent) result.sent += 1;
+            else if (outcome.error) recordError(outcome.error);
+          }
         }
       }
     }
@@ -613,6 +631,8 @@ module.exports = async function handler(req, res) {
     return jsonResponse(res, 200, result);
   } catch (error) {
     console.error('Admin push request failed:', error.message);
-    return jsonResponse(res, 500, { error: 'Unable to complete the push request.' });
+    return jsonResponse(res, 502, {
+      error: error.message || 'Unable to complete the push request.',
+    });
   }
 };
