@@ -426,8 +426,15 @@ const LiveSupportChatScreen = ({ navigation }) => {
           <TouchableOpacity style={styles.attachBtn} onPress={chooseImages} disabled={session?.status === 'closed' || loading || sendingMessage || attachmentAssets.length >= 5}>
             <Ionicons name="image-outline" size={21} color={theme.textSecondary} />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.attachBtn} onPress={chooseFiles} disabled={session?.status === 'closed' || loading || sendingMessage || attachmentAssets.length >= 5}>
-            <Ionicons name="attach-outline" size={21} color={theme.textSecondary} />
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Attach document"
+            style={[styles.fileAttachBtn, { borderColor: theme.cardBorder }]}
+            onPress={chooseFiles}
+            disabled={session?.status === 'closed' || loading || sendingMessage || attachmentAssets.length >= 5}
+          >
+            <Ionicons name="document-outline" size={18} color={theme.textSecondary} />
+            <Text style={[styles.fileAttachText, { color: theme.textSecondary }]}>File</Text>
           </TouchableOpacity>
           <TextInput
             value={draft}
@@ -501,6 +508,8 @@ const styles = StyleSheet.create({
   pendingAttachmentName: { fontSize: 12, flexShrink: 1 },
   inputBar: { flexDirection: 'row', alignItems: 'flex-end', borderTopWidth: 1, paddingHorizontal: 12, paddingVertical: 12, gap: 6 },
   attachBtn: { width: 30, height: 42, justifyContent: 'center', alignItems: 'center', marginBottom: 2 },
+  fileAttachBtn: { width: 58, height: 42, borderRadius: 12, borderWidth: 1, justifyContent: 'center', alignItems: 'center', marginBottom: 2 },
+  fileAttachText: { fontSize: 10, fontWeight: '700', marginTop: 1 },
   input: { flex: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, maxHeight: 120, borderWidth: 1 },
   sendBtn: { width: 42, height: 42, borderRadius: 21, justifyContent: 'center', alignItems: 'center', marginBottom: 2 },
 });

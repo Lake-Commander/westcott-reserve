@@ -17,6 +17,8 @@ import {
   Linking,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import { uploadSupportAttachments } from '../services/supportAttachmentService';
 import { supabase } from '../services/supabaseClient';
 import { useAppUIConfig } from '../components/AppUIConfigProvider';
 import {
@@ -473,6 +475,7 @@ export default function AdminPanelScreen() {
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [activeChatMessages, setActiveChatMessages] = useState([]);
   const [liveReplyText, setLiveReplyText] = useState('');
+  const [liveReplyAttachments, setLiveReplyAttachments] = useState([]);
   
   // Interaction State
   const [pendingAccountChange, setPendingAccountChange] = useState(null);
@@ -1131,17 +1134,34 @@ export default function AdminPanelScreen() {
     }
   };
   
+  const chooseLiveReplyDocuments = async () => {
+    const result = await DocumentPicker.getDocumentAsync({
+      type: ['application/pdf', 'text/plain', 'text/csv', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      multiple: true,
+      copyToCacheDirectory: true,
+    });
+    if (result.canceled) return;
+    const availableSlots = 5 - liveReplyAttachments.length;
+    if ((result.assets || []).length > availableSlots) {
+      setFeedback('A live chat reply can include up to 5 documents.');
+      setFeedbackError(true);
+    }
+    setLiveReplyAttachments((current) => [...current, ...(result.assets || []).slice(0, availableSlots)]);
+  };
+
   const sendLiveReply = async () => {
-    if (!activeSessionId || !liveReplyText.trim()) return;
+    if (!activeSessionId || (!liveReplyText.trim() && liveReplyAttachments.length === 0)) return;
     setBusy(true);
     setFeedbackError(false);
     try {
       const { data: authData } = await supabase.auth.getUser();
+      const attachments = await uploadSupportAttachments(liveReplyAttachments);
       const { data: sentMessage, error } = await supabase.from('support_chat_messages').insert({
         session_id: activeSessionId,
         sender_id: authData.user.id,
         sender_role: 'admin',
         message: liveReplyText.trim(),
+        attachments,
       }).select('id').single();
       if (error) throw error;
       const activeChat = chatSessions.find((chat) => chat.id === activeSessionId);
@@ -1157,6 +1177,7 @@ export default function AdminPanelScreen() {
         }
       }
       setLiveReplyText('');
+      setLiveReplyAttachments([]);
     } catch (error) {
       setFeedback(error.message || 'Unable to send the reply.');
       setFeedbackError(true);
@@ -1818,8 +1839,27 @@ export default function AdminPanelScreen() {
                       </ScrollView>
                     </View>
                     <Field label="Live Reply" value={liveReplyText} onChangeText={setLiveReplyText} placeholder="Type response..." multiline />
+                    {liveReplyAttachments.length > 0 && (
+                      <View style={{ gap: 6 }}>
+                        {liveReplyAttachments.map((asset, index) => (
+                          <View key={`${asset.uri}-${index}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Ionicons name="document-outline" size={18} color={COLORS.primary} />
+                            <Text numberOfLines={1} style={{ flex: 1, color: COLORS.ink }}>{asset.name || asset.fileName || 'Document'}</Text>
+                            <Pressable accessibilityLabel="Remove document" onPress={() => setLiveReplyAttachments((items) => items.filter((_, itemIndex) => itemIndex !== index))}>
+                              <Ionicons name="close-circle" size={20} color={COLORS.muted} />
+                            </Pressable>
+                          </View>
+                        ))}
+                      </View>
+                    )}
                     <View style={styles.stateButtons}>
-                      <Button title="Send Live Reply" onPress={sendLiveReply} disabled={busy || !liveReplyText.trim()} />
+                      <Button
+                        title="Attach document"
+                        onPress={chooseLiveReplyDocuments}
+                        disabled={busy || liveReplyAttachments.length >= 5}
+                        secondary
+                      />
+                      <Button title="Send Live Reply" onPress={sendLiveReply} disabled={busy || (!liveReplyText.trim() && liveReplyAttachments.length === 0)} />
                       <Button
                         title="Delete Chat"
                         onPress={async () => {

@@ -8,10 +8,11 @@ self.addEventListener('push', (event) => {
 
   const title = payload.title || 'Westcott Reserve';
   const options = {
-    body: payload.body || '',
+    body: payload.body || payload.message || '',
     icon: '/app-icon.png',
     badge: '/app-icon.png',
     data: payload.data || { url: '/' },
+    tag: 'westcott-reserve-alert',
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });

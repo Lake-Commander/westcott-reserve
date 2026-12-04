@@ -91,8 +91,12 @@ async function registerWebPushNotifications(userId, requestPermission) {
   }
 
   const registration = await navigator.serviceWorker.register('/service-worker.js');
+  await navigator.serviceWorker.ready;
   const existingSubscription = await registration.pushManager.getSubscription();
-  const subscription = existingSubscription || await registration.pushManager.subscribe({
+  if (existingSubscription) {
+    await existingSubscription.unsubscribe();
+  }
+  const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: decodeVapidPublicKey(vapidPublicKey),
   });

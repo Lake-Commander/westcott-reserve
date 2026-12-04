@@ -92,7 +92,9 @@ function supportedPushEndpoint(endpoint) {
       !url.password &&
       (supportedHosts.includes(url.hostname.toLowerCase()) ||
         url.hostname.toLowerCase() === 'notify.windows.com' ||
-        url.hostname.toLowerCase().endsWith('.notify.windows.com'));
+        url.hostname.toLowerCase().endsWith('.notify.windows.com') ||
+        url.hostname.toLowerCase().endsWith('.push.microsoft.com') ||
+        url.hostname.toLowerCase().endsWith('.push.apple.com'));
   } catch {
     return false;
   }
@@ -176,7 +178,12 @@ async function deliverNotifications({
       row.subscription.endpoint === row.endpoint &&
       supportedPushEndpoint(row.endpoint)
   );
-  const result = { sent: 0, failed: 0, errors: [] };
+  const result = {
+    sent: 0,
+    failed: 0,
+    errors: [],
+    browserSubscriptions: subscriptions.length,
+  };
   const recordError = (error, count = 1) => {
     result.failed += count;
     if (result.errors.length < 5) result.errors.push(error);
